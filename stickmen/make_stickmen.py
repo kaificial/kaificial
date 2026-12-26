@@ -1,40 +1,50 @@
 #!/usr/bin/env python3
 """Makes the animation at the top of my GitHub profile, in light and dark mode
 
-    pip install pillow
+    pip install pillow fonttools
     python make_stickmen.py
 
 GitHub doesn't run JavaScript in a README, so all the movement is saved inside the SVGzz
 """
 import html
 import math
+import re
 from itertools import groupby
 from pathlib import Path
 
+from fontTools.pens.svgPathPen import SVGPathPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.ttLib import TTFont
 from PIL import ImageFont
 
 NAME = "Kai Kim"
 ABOUT = "Hi, I'm Kai. I make software and study CS @ Queen's. I'm based in Toronto."
-COIN_WORD = "software"          
-FAN_WORD = "Toronto."          
+
+# The phone picture is narrow enough that GitHub doesn't have to shrink it. On phones the words Cap hits
+# are on the second line, so they knock the word above into the line Ringo stands on.
+LAYOUTS = {
+    "": {"size": (560, 156), "lines": [ABOUT], "line_y": [100], "ground": 150,
+         "coin": "software", "fan": "Toronto.", "nap": 350, "catch": "@"},
+    "phone-": {"size": (300, 174), "lines": ["Hi, I'm Kai. I make software and study", "CS @ Queen's. I'm based in Toronto."],
+               "line_y": [96, 118], "ground": 168, "coin": "based", "fan": "Toronto.", "nap": 266, "catch": "and"},
+}
 
 
 THEMES = {
-    "light": {"ink": "#1f2328", "rule": "#d1d9e0", "coin": "#e5a50a", "shine": "#fff3b0"},
-    "dark": {"ink": "#f0f6fc", "rule": "#3d444d", "coin": "#f2b91d", "shine": "#fff6c9"},
+    "light": {"ink": "#1f2328", "rule": "#d1d9e0", "coin": "#e5a50a", "shine": "#fff3b0", "string": "#8c959f"},
+    "dark": {"ink": "#f0f6fc", "rule": "#3d444d", "coin": "#f2b91d", "shine": "#fff6c9", "string": "#9198a1"},
 }
-FONT_STACK = "-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif"
 
-FPS, LOOP = 30, 23.0
+FPS = 30
 PX = 2                                      # size of one pixel in the drawings
-W, H = 560, 156
 NAME_Y, RULE_Y = 54, 66                     # the name, and the line Ringo stands on
-ABOUT_Y, GROUND_Y = 100, 150                # the description, and the ground Cap runs on
+SEAT_Y = 37                                 # the top of the m, where he naps
+TALL_Y = 31                                 # the top of the K
 GRAVITY = 900
 THIGH, SHIN, TORSO, UPPER_ARM, FOREARM = 5.5, 5.5, 8, 4.5, 4.5
 HIP = 10                                    # how high the hips are when standing
 
-# These fonts are only for measuring how wide the text is. People see it in their own system font.
+# The text is saved as shapes. Phones use wider fonts, which made the words run into each other.
 FONTS = {
     "regular": ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
                 "/Library/Fonts/Arial.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"],
@@ -42,32 +52,61 @@ FONTS = {
              "/Library/Fonts/Arial Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"],
 }
 
-TRIM = {"CS": 1.5, "@": 1.5}    # these are narrower in most system fonts, so pull them in a bit
 
-
-def slots(pieces, weight, size, gap=0.0):
-    """Works out where each letter or word goes. Gives back (text, middle x, width)."""
+def load(weight, size):
+    """Gives back the font twice: once for measuring, once for the letter shapes."""
     for path in FONTS[weight]:
-        try:
-            font = ImageFont.truetype(path, size * 10)
-            break
-        except OSError:
-            continue
-    else:
-        raise SystemExit("Couldn't find Arial or Liberation Sans.")
+        if Path(path).exists():
+            return ImageFont.truetype(path, size * 10), TTFont(path)
+    raise SystemExit("Couldn't find Arial or Liberation Sans.")
+
+
+def slots(pieces, font, gap=0.0):
+    """Works out where each letter or word goes. Gives back (text, middle x, width)."""
     out, x = [], 0.0
     for piece in pieces:
-        width = font.getlength(piece) / 10 - TRIM.get(piece, 0)
+        width = font.getlength(piece) / 10
         out.append((piece, x + width / 2, width))
         x += width + gap * font.getlength(" ") / 10
     return out
 
 
-LETTERS = slots(NAME, "bold", 32)
-WORDS = slots(ABOUT.split(" "), "regular", 16, gap=1)
+def outline(text, fonts, size, x, y):
+    """Turns text into a shape, with its middle at x."""
+    ruler, font = fonts
+    glyphs, names, scale = font.getGlyphSet(), font.getBestCmap(), size / font["head"].unitsPerEm
+    pen = SVGPathPen(glyphs, ntos=lambda v: f"{round(v, 2) + 0:g}")
+    left = x - ruler.getlength(text) / 20
+    for i, letter in enumerate(text):
+        before = (ruler.getlength(text[:i + 1]) - ruler.getlength(letter)) / 10
+        glyphs[names[ord(letter)]].draw(TransformPen(pen, (scale, 0, 0, -scale, left + before, y)))
+    return pen.getCommands()
+
+
+BOLD, REGULAR = load("bold", 32), load("regular", 16)
+LETTERS = slots(NAME, BOLD[0])
+DOT_I = NAME.rindex("i")                                # the thief takes the dot off this one
 NAME_END = LETTERS[-1][1] + LETTERS[-1][2] / 2 - 2      # where the name ends
-WORD_X = next(x for word, x, _ in WORDS if word == COIN_WORD)
-FAN_X = next(x for word, x, _ in WORDS if word == FAN_WORD)
+
+
+def use_layout(layout):
+    """Sets the page size and puts the words in place."""
+    global W, H, GROUND_Y, ABOUT_Y, WORDS, COIN_WORD, FAN_WORD, WORD_X, FAN_X, NAP_X, CATCH
+    (W, H), GROUND_Y, ABOUT_Y, NAP_X = layout["size"], layout["ground"], layout["line_y"][0], layout["nap"]
+    WORDS = [(word, x, width, y) for text, y in zip(layout["lines"], layout["line_y"])
+             for word, x, width in slots(text.split(" "), REGULAR[0], gap=1)]
+    COIN_WORD, FAN_WORD = layout["coin"], layout["fan"]
+    WORD_X = next(x for word, x, _, _ in WORDS if word == COIN_WORD)
+    FAN_X = next(x for word, x, _, _ in WORDS if word == FAN_WORD)
+    CATCH = next(w for w in WORDS if w[0] == layout["catch"])       # the word that gets fished out
+
+
+def word_above(target):
+    """The word on the line above that gets knocked by this one, if there is one."""
+    _, x, width, y = next(w for w in WORDS if w[0] == target)
+    above = [w for w in WORDS if w[3] < y]
+    return max(above, key=lambda w: min(x + width / 2, w[1] + w[2] / 2) - max(x - width / 2, w[1] - w[2] / 2))[0] \
+        if above else None
 
 
 def ease(t):
@@ -83,7 +122,10 @@ def mix(a, b, t):
 
 HANG = ((0.25, 0.3), (-0.2, 0.3))       # (shoulder, elbow) for each arm. 0 is straight down, + is forward
 CHEER = ((2.9, 0.1), (-0.5, 0.4))
+CARRY = ((2.8, 0.2), (-2.8, -0.2))
 FLAIL = ((2.4, 0.6), (-2.2, -0.6))
+PANIC = ((1.3, 1.2), (-1.3, -1.2))
+ROD = ((1.4, 0.2), (1.1, 0.4))
 SHOVE = ((1.45, 0.15), (1.15, 0.35))
 REACH = ((2.6, 0.1), (2.2, 0.2))
 DROOP = ((0.35, 0.1), (0.2, 0.1))
@@ -137,6 +179,24 @@ class Actor:
             swing = math.cos(math.pi * u) * min(lift / 4, 1.1)
             self.pose(self.x, self.floor - hip, feet, lean, ((swing, 0.9), (-swing, 0.9)))
 
+    def skip(self, target, speed, step, arms):
+        """Skip along happily, one hop per step with a knee up."""
+        self.facing = 1 if target > self.x else -1
+        steps = max(1, round(abs(target - self.x) / step))
+        frames = max(3, round(abs(target - self.x) / steps / speed * FPS))
+        x0, stride = self.x, (target - self.x) / steps
+        reach = 5 * self.facing
+        for i in range(1, steps * frames + 1):
+            hop, u = divmod(i / frames, 1)
+            air = math.sin(math.pi * u)
+            self.x = x0 + stride * (hop + u)
+            feet = [(mix(reach, -reach, u), HIP + 0.8 * air), (mix(-reach, reach, ease(u)), HIP - 5 * air)]
+            self.pose(self.x, self.floor - HIP - 5 * air, feet[::1 if hop % 2 else -1], -0.08, arms)
+
+    def carry(self, start, arms):
+        """Go back and change what his arms were doing since this frame."""
+        self.poses[start:] = [p and (*p[:4], arms, *p[5:]) for p in self.poses[start:]]
+
     def crouch(self, seconds=0.17):
         n = round(seconds * FPS)
         for i in range(1, n + 1):
@@ -171,6 +231,18 @@ class Actor:
             f = self.facing
             self.pose(self.x, self.floor - hip, [(mix(-2.5, 5 * f, down), hip), (mix(2.5, 6.5 * f, down), hip)],
                       mix(0.35, 0.6, down) + sniff, ((mix(0.3, 1.0, down), 0.3), (mix(0.2, 0.7, down), 0.4)))
+
+    def perch(self, seconds, asleep=False):
+        """Sit on a ledge swinging his legs, or nod off until he's about to tip over."""
+        n = round(seconds * FPS)
+        for i in range(n):
+            if asleep:
+                kick, tip = 0, ease((i - n + 14) / 14)
+                lean = mix(0.1, 0.55, ease(i / 25)) + 0.08 * math.sin(i / FPS * 3) + 0.6 * tip
+            else:
+                kick, lean = 1.8 * math.sin(i / FPS * 9), 0
+            f = self.facing
+            self.pose(self.x, self.floor - 2, [((7 + kick) * f, 7), ((7 - kick) * f, 8)], lean, ((0.6, 0.5), (0.4, 0.5)))
 
     def absorb(self, seconds=0.27):
         n = round(seconds * FPS)
@@ -223,7 +295,7 @@ class Bunny:
 
 def tell():
     """The whole story, start to finish. `at` remembers when the big moments happen."""
-    n, at = round(LOOP * FPS), {}
+    at = {}
 
     cap = Actor(-14, GROUND_Y, 1, delay=3.7)
     cap.go(WORD_X + 6, 92, 12, 0.3, 4.5)
@@ -252,7 +324,6 @@ def tell():
     cap.absorb()
     cap.rest(1.0, lean=-0.3)                        # oops
     cap.go(W + 16, 105, 13, 0.35, 5)
-    cap.hidden(LOOP - cap.now / FPS)
 
     push_x = NAME_END + 13
     ringo = Actor(push_x + 26, RULE_Y, -1)
@@ -291,16 +362,21 @@ def tell():
     ringo.stand(at["hit"] + 8)
     ringo.facing = 1                                # watches the light stick float off
     ringo.stand(at["hit"] + 80, lean=-0.15)
-    ringo.stand(n - 40)
-    ringo.facing = -1
-    ringo.stand(n)
+    ringo.stand(at["hit"] + 105)
+    ringo.go(NAME_END + 14, 34, 7, 0.08, 2.5)       # climbs up on the name for a nap
+    ringo.crouch()
+    ringo.floor = SEAT_Y
+    ringo.fly(NAME_END - 4 - ringo.x, 5, CHEER, land_hip=2)
+    ringo.facing = 1
+    ringo.perch(1.0)
+    at["nap"] = ringo.now                           # he sleeps until the thief wakes him up
 
     bunny = Bunny(-18)
     bunny.bound(112, 26, 10, 7)                     # nobody else around yet
     bunny.sit(bunny.now + 12)
     bunny.facing = -1                               # someone's coming
     bunny.sit(bunny.now + 14)
-    bunny.bound(350, 26, 10, 7)
+    bunny.bound(NAP_X, 26, 10, 7)
     bunny.facing = -1
     bunny.sit(bunny.now + 5)
     bunny.sit(at["bump"] + 2, body="loaf", awake=False)
@@ -311,7 +387,6 @@ def tell():
     chased = next(i for i, p in enumerate(cap.poses) if i > at["grab"] and p and p[0] > bunny.x - 62)
     bunny.sit(chased)
     bunny.bound(W + 20, 32, 9, 8)                   # run, Cap is coming!
-    bunny.hidden(n)
 
     fan = Actor(W + 22, RULE_Y, -1)
     fan.go(FAN_X, 36, 7, 0.05, 2.5)
@@ -336,11 +411,99 @@ def tell():
     fan.curl_up(3.2)
     fan.rest(0.4, lean=0.4, arms=DROOP)
     fan.go(W + 22, 34, 6, 0.4, 1.5)                 # goes home
-    fan.hidden(LOOP - fan.now / FPS)
 
-    everyone = (ringo, cap, bunny, fan)
-    assert all(len(who.poses) == n for who in everyone), "the story doesn't fit in LOOP"
-    return ringo, cap, bunny, fan, coin, at
+    word, word_x, width, _ = CATCH
+    angler = Actor(W + 16, RULE_Y, -1, delay=fan.now / FPS)
+    angler.skip(word_x + 14 + width / 2, 75, 19, ROD)
+
+    def fish(seconds, arm=1.4, lean=0.0):           # sit on the line, legs dangling
+        for i in range(round(seconds * FPS)):
+            kick = 1.5 * math.sin(angler.now / FPS * 5)
+            angler.pose(angler.x, RULE_Y - 2, [(-7 - kick, 7), (-7 + kick, 8)], lean, ((arm, 0.2), (arm - 0.3, 0.4)))
+    fish(0.4)
+    fish(0.2, 2.3)
+    at["cast"] = angler.now
+    fish(1.4)
+    at["bite"] = angler.now                         # got one!
+    for _ in range(3):
+        fish(0.2, 1.9, -0.35)
+        fish(0.13, 1.5, -0.1)
+    at["pull"] = angler.now
+    fish(0.5, 2.1, -0.4)
+    fish(1.0, 1.4, 0.25)                            # that's not a fish
+    at["drop"] = angler.now
+    fish(0.8, 1.3, 0.2)
+
+    tops = [(LETTERS[i][1], y) for i, y in ((0, TALL_Y), (1, SEAT_Y), (2, TALL_Y), (4, TALL_Y))]
+    thief = Actor(-14, TALL_Y, 1, delay=at["pull"] / FPS)
+    thief.go(tops[0][0], 34, 5, 0.35, 5)            # tiptoes over the letters
+    for x, y in tops[1:]:
+        thief.rest(0.13, lean=0.35)
+        thief.floor = y
+        thief.fly(x - thief.x, 9, ((-0.9, 0.5), (-1.1, 0.5)))
+    thief.rest(0.3, lean=0.2)
+    thief.crouch(0.2)
+    for _ in range(8):
+        thief.poses.append(thief.poses[-1])
+    at["steal"] = thief.now
+    thief.rest(0.4, arms=CARRY)
+    thief.crouch(0.13)
+    start = thief.now
+    thief.floor = RULE_Y
+    thief.fly(NAME_END + 48 - thief.x, 41, CARRY)   # right over Ringo's head
+    at["fall"] = start + 11
+    thief.absorb(0.13)
+    thief.go(word_x - 14, 105, 13, 0.35, 5)
+    start = thief.now
+    thief.fly(angler.x + 26 - thief.x, 32, CARRY)   # and over the angler too
+    at["snag"] = (start + thief.now) // 2
+    thief.absorb(0.2)
+    thief.carry(at["steal"], CARRY)
+    thief.rest(0.35, lean=-0.3, arms=CARRY)         # wait, where did it go?
+    thief.facing = -1
+    thief.rest(0.3, lean=0.2)
+    thief.go(W + 16, 110, 13, 0.4, 5)
+    fish((at["snag"] - 6 - angler.now) / FPS)
+    fish(0.4, 2.3, -0.3)
+
+    ringo.perch((at["fall"] - ringo.now) / FPS, asleep=True)
+    ringo.floor = RULE_Y
+    ringo.fly(30, 26, FLAIL, spin=2 * math.pi, land_hip=3)
+    sit(0.5, slide=5)
+    ringo.facing = -1                               # hey, the dot is gone!
+    ringo.rest(0.35, lean=-0.2)
+    start = ringo.now
+    ringo.go(word_x - 18, 105, 9, 0.15, 3)          # tiny panicked steps, arms everywhere
+    for i in range(start, ringo.now):
+        ringo.carry(i, FLAIL if (i - start) // 4 % 2 else PANIC)
+    ringo.stand(max(ringo.now, at["snag"] + 20), lean=0.1)
+    ringo.crouch(0.13)
+    start = ringo.now
+    ringo.fly(4, 9, CARRY)
+    at["back"] = (start + ringo.now) // 2
+    ringo.absorb()
+    ringo.rest(0.3, arms=CARRY)
+    start = ringo.now
+    ringo.go(push_x + 26, 75, 8, -0.12, 6)          # marches it home
+    ringo.carry(start, CARRY)
+    ringo.rest(0.3, lean=-0.2, arms=CARRY)
+    at["toss"] = ringo.now                          # good as new
+    ringo.rest(0.4, lean=0.3, arms=SHOVE)
+
+    fish((at["back"] + 12 - angler.now) / FPS)
+    angler.rest(0.3, arms=ROD)
+    angler.skip(W + 24, 75, 19, ROD)
+
+    n = max(ringo.now, angler.now, thief.now) + 15
+    ringo.stand(n)
+    bunny.hidden(n)
+    for who in (cap, fan, angler, thief):
+        who.hidden((n - who.now) / FPS)
+
+
+    everyone = (ringo, cap, bunny, fan, angler, thief)
+    assert all(len(who.poses) == n for who in everyone), "someone's part is the wrong length"
+    return everyone, coin, at, n
 
 
 def squeeze(frame, at):
@@ -387,6 +550,68 @@ def bump_motion(start, n, height):
     return out
 
 
+def catch_motion(at, n):
+    """The word that gets fished out: tugged, pulled up, then dropped back in. Gives back (x, y)."""
+    up, out = CATCH[3] - 60, []
+    for frame in range(n):
+        x = y = 0
+        if at["bite"] <= frame < at["pull"]:
+            heave, i = divmod(frame - at["bite"], 10)
+            y = -(2 + 2 * heave) * math.sin(math.pi * i / 10)
+        elif at["pull"] <= frame < at["drop"]:
+            s = (frame - at["pull"]) / FPS
+            y = -up * (1 - math.exp(-9 * s) * math.cos(9 * s))
+            x = 2 * math.sin(5 * s) * ease(s)
+        elif frame >= at["drop"]:
+            s, fall = (frame - at["drop"]) / FPS, math.sqrt(2 * up / GRAVITY)
+            y = -up + GRAVITY * s * s / 2 if s < fall else -5 * math.exp(-6 * (s - fall)) * abs(math.sin(11 * (s - fall)))
+        out.append((round(x, 1) + 0.0, round(y, 1) + 0.0))
+    return out
+
+
+def stolen_dot(ringo, thief, at, n):
+    """Where the dot of the i is on each frame, or None when it's where it should be."""
+    home, hook = (LETTERS[DOT_I][1], TALL_Y + 2), (CATCH[1], 54)
+    at["fixed"] = at["toss"] + 16
+    out = [None] * n
+    for frame in range(at["steal"], at["fixed"]):
+        def held(who):
+            return who.poses[frame][0], who.poses[frame][1] - 22
+        if frame < at["snag"]:
+            a, b, t = home, held(thief), (frame - at["steal"]) / 5
+        elif frame < at["back"]:
+            a, b, t = held(thief), hook, (frame - at["snag"]) / 9
+            a = thief.poses[at["snag"]][0], thief.poses[at["snag"]][1] - 22
+        elif frame < at["toss"]:
+            a, b, t = hook, held(ringo), (frame - at["back"]) / 4
+        else:
+            a, b, t = held(ringo), home, (frame - at["toss"]) / 16
+        t = min(t, 1)
+        high = 14 * math.sin(math.pi * t) if frame >= at["toss"] else 0
+        out[frame] = (mix(a[0], b[0], t), mix(a[1], b[1], t) - high)
+    return out
+
+
+def fishing_string(tips, dot, catch, at, n):
+    """The string, from the end of the rod to whatever is on it."""
+    out = [set() for _ in range(n)]
+    _, x, _, y = CATCH
+    for frame in range(at["cast"], at["back"] + 1):
+        tip = tips[frame]
+        loose = (tip[0], tip[1] + 10)
+        if frame < at["drop"]:
+            end = (x + catch[frame][0], y - 10 + catch[frame][1])
+            end = [mix(a, b, ease((frame - at["cast"]) / 9)) for a, b in zip(tip, end)]
+        elif frame < at["snag"] - 5:
+            end = loose
+        elif frame < at["snag"]:
+            end = [mix(a, b, (frame - at["snag"] + 6) / 6) for a, b in zip(loose, dot[at["snag"]])]
+        else:
+            end = dot[min(frame, at["back"] - 1)] if frame < at["back"] else loose
+        line(out[frame], tip, end)
+    return out
+
+
 def waving(frame):
     """The fan's arms while he waves the light stick, one wave a second."""
     wave = math.sin(2 * math.pi * frame / FPS)
@@ -414,6 +639,20 @@ def tears(x, sad, n):
             y = RULE_Y - 9 + i
             if y < RULE_Y:
                 out[sad + start + i] = {(round(x / PX) - 8, round(y / PX))}
+    return out
+
+
+SNORES = [["###", " # ", "###"], ["####", "  # ", " #  ", "####"]]
+
+
+def snores(at, n):
+    """Little z's that drift up while Ringo naps."""
+    out = [set() for _ in range(n)]
+    for start in range(at["nap"] + 16, at["fall"] - 24, 20):
+        for i in range(26):
+            art = SNORES[i > 9]
+            left, top = round((NAME_END + 13 + i * 0.5 + 2 * math.sin(i / 5)) / PX), round((20 - i * 0.7) / PX)
+            out[start + i] |= {(left + c, top + r) for r, row in enumerate(art) for c, m in enumerate(row) if m == "#"}
     return out
 
 
@@ -458,6 +697,8 @@ HEADS = {  # facing right
     "ringo": [".###.", "#...#", "#...#", "#...#", ".###."],
     "cap": [".###..", "######", ".###..", ".###.."],
     "fan": [".###.", "#####", "#####", "#####", ".###."],
+    "angler": ["..###..", ".#####.", "#######", "#.....#", "#.....#", ".#...#.", "..###.."],
+    "thief": [".###.", "#...#", "#####", "#...#", ".###."],
 }
 
 LIGHT_STICK = [
@@ -486,6 +727,12 @@ def add_light_stick(pixels, hand, tilt):
                 pixels.discard(spot)
 
 
+def rod_tip(hand, arm, facing):
+    """The end of the fishing rod. It points higher when he lifts his arm."""
+    pitch = 0.8 + (abs(arm) - 1.4) * 0.9
+    return hand[0] + 19 * facing * math.cos(pitch), hand[1] - 19 * math.sin(pitch)
+
+
 def smooth(poses):
     """Makes the arms and body follow a little late so they look loose.
 
@@ -504,8 +751,10 @@ def smooth(poses):
     return out[len(poses):]
 
 
-def draw(pose, who, holding=False):
+def draw(pose, who, holding=False, tips=None):
     if pose is None:
+        if tips is not None:
+            tips.append(None)
         return set()
     x, hip, feet, (lean, *angles), spin, facing = pose
     cos, sin = math.cos(spin), math.sin(spin)
@@ -535,9 +784,13 @@ def draw(pose, who, holding=False):
     for j, row in enumerate(art):
         for i, mark in enumerate(row):
             if mark == "#":
+                i -= (len(row) - 5) // 2            # wider heads stick out on both sides
                 pixels.add((left + (i if facing > 0 else 4 - i), top + j))
     if holding:
         add_light_stick(pixels, hands[0], (abs(angles[0]) - 1.6) * 3 * facing)
+    if tips is not None:    # he's the one with the fishing rod
+        tips.append(rod_tip(hands[0], angles[0], facing))
+        line(pixels, hands[0], tips[-1])
     return pixels
 
 
@@ -667,52 +920,73 @@ def scene(theme, films, at, n, alive):
     """Draws everything. alive=False gives a still picture, for people who turn animations off."""
     c = THEMES[theme]
     a = (lambda markup: markup) if alive else (lambda markup: "")
-    bumps = {COIN_WORD: bump_motion(at["bump"], n, 9), FAN_WORD: bump_motion(at["hit"], n, 9)}
-    hump = [rule_path(b, FAN_X) if b else rule_path(a, WORD_X) for a, b in zip(*bumps.values())]
-    out = [f'<path d="{hump[0]}" fill="none" stroke="{c["rule"]}">{a(flipbook(hump))}</path>'
-           f'<g fill="{c["ink"]}" text-anchor="middle"><g font-size="32" font-weight="600">']
+    bumps, rule = {CATCH[0]: catch_motion(at, n)}, []
+    for word, x, start in ((COIN_WORD, WORD_X, at["bump"]), (FAN_WORD, FAN_X, at["hit"])):
+        bumps[word], above = [(0, y) for y in bump_motion(start, n, 9)], word_above(word)
+        if above:
+            start += 1
+            bumps[above] = [(0, y) for y in bump_motion(start, n, 9)]
+        rule.append((x, bump_motion(start, n, 9)))
+    (x1, first), (x2, second) = rule
+    hump = [rule_path(v, x2) if v else rule_path(u, x1) for u, v in zip(first, second)]
+    out = [f'<path d="{hump[0]}" fill="none" stroke="{c["rule"]}">{a(flipbook(hump))}</path><g fill="{c["ink"]}">']
     for i, (letter, x, _) in enumerate(LETTERS):
         if letter == " ":
             continue
-        motion = letter_motion(i, at, n)
+        motion, shape = letter_motion(i, at, n), f'<path d="{outline(letter, BOLD, 32, 0, 0)}"/>'
+        if i == DOT_I:                              # its dot gets stolen, so that's a separate shape
+            stem, dot = sorted(outline(letter, BOLD, 32, 0, 0).split("M")[1:], key=lambda d: -float(re.split("[ ,HVLQZ]", d)[1]))
+            gone = [int(not at["steal"] <= f < at["fixed"]) for f in range(n)]
+            shape = f'<path d="M{stem}"/><path d="M{dot}">{a(flipbook(gone, attribute="opacity"))}</path>'
         out.append(f'<g transform="translate({x:.1f} {NAME_Y})"><g>{a(moving("translate", [m[0] for m in motion]))}'
-                   f'<g>{a(moving("skewX", [m[1] for m in motion]))}<text>{html.escape(letter)}</text></g></g></g>')
-    out.append('</g><g font-size="16">')
-    for word, x, _ in WORDS:
-        text = f'<text x="{x:.1f}" y="{ABOUT_Y}">{html.escape(word, quote=False)}</text>'
+                   f'<g>{a(moving("skewX", [m[1] for m in motion]))}{shape}</g></g></g>')
+    for word, x, _, y in WORDS:
+        text = f'<path d="{outline(word, REGULAR, 16, x, y)}"/>'
         if word in bumps:
-            text = f'<g>{a(moving("translate", [f"0 {v:g}" for v in bumps[word]]))}{text}</g>'
+            text = f'<g>{a(moving("translate", [f"{u:g} {v:g}" for u, v in bumps[word]]))}{text}</g>'
         out.append(text)
-    out.append(f'</g></g><path d="M0 {GROUND_Y}.5H{W}" stroke="{c["rule"]}"/>'
+    out.append(f'</g><path d="M0 {GROUND_Y}.5H{W}" stroke="{c["rule"]}"/>'
                f'<g fill="none" shape-rendering="crispEdges" transform="scale({PX})translate(0 .5)">')
     for name, film in films.items():
-        colour = {"gold": "coin", "shine": "shine"}.get(name, "ink")
+        colour = {"gold": "coin", "shine": "shine", "string": "string"}.get(name, "ink")
         still = film[at["still"]] if not alive and name not in ("gold", "shine") else film[0]
         out.append(f'<path d="{still}" stroke="{c[colour]}">{a(flipbook(film))}</path>')
     return "".join(out) + "</g>"
 
 
-def main():
-    n = round(LOOP * FPS)
-    ringo, cap, bunny, fan, coin, at = tell()
+def make(prefix):
+    (ringo, cap, bunny, fan, angler, thief), coin, at, n = tell()
     gold, shine = draw_coin(coin, at, n)
-    films = {"ringo": [draw(p, "ringo") for p in smooth(ringo.poses)],
+    dot, tips = stolen_dot(ringo, thief, at, n), []
+    rod = [draw(p, "angler", tips=tips) for p in smooth(angler.poses)]
+    films = {"string": fishing_string(tips, dot, catch_motion(at, n), at, n), "angler": rod,
+             "thief": [draw(p, "thief") for p in smooth(thief.poses)],
+             "dot": [{(round(d[0] / PX) + i, round(d[1] / PX) + j) for i in (-1, 0, 1) for j in (-1, 0, 1)} if d else set()
+                     for d in dot],
+             "ringo": [draw(p, "ringo") for p in smooth(ringo.poses)],
              "cap": [draw(p, "cap") for p in smooth(cap.poses)],
              "bunny": [draw_bunny(p) for p in bunny.poses],
              "fan": [draw(p, "fan", holding=i <= at["hit"]) for i, p in enumerate(smooth(fan.poses))],
-             "light stick": float_away(at["hit"], n), "tears": tears(fan.poses[at["sad"]][0], at["sad"], n), "gold": gold, "shine": shine}
+             "light stick": float_away(at["hit"], n), "tears": tears(fan.poses[at["sad"]][0], at["sad"], n), "snores": snores(at, n),
+             "gold": gold, "shine": shine}
     films = {name: [strokes(f) for f in film] for name, film in films.items()}
     for theme in THEMES:
-        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
-               f'font-family="{FONT_STACK}"><title>{html.escape(f"{NAME}. {ABOUT}")}</title>'
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img">'
+               f'<title>{html.escape(f"{NAME}. {ABOUT}")}</title>'
                "<style>.still{display:none}@media(prefers-reduced-motion:reduce)"
                "{.still{display:inline}.moving{display:none}}</style>"
                f'<g class="moving">{scene(theme, films, at, n, True)}</g>'
                f'<g class="still">{scene(theme, films, at, n, False)}</g></svg>')
-        path = Path(__file__).resolve().parent / f"stickmen-{theme}.svg"
+        path = Path(__file__).resolve().parent / f"stickmen-{prefix}{theme}.svg"
         path.write_text(svg, encoding="utf-8", newline="\n")
-        print(f"{path.name}  {W}x{H}  {LOOP:g}s  {len(svg) / 1024:.0f} KB")
+        print(f"{path.name}  {W}x{H}  {n / FPS:g}s  {len(svg) / 1024:.0f} KB")
     print("  ".join(f"{name} {frame / FPS:.2f}s" for name, frame in at.items()))
+
+
+def main():
+    for prefix, layout in LAYOUTS.items():
+        use_layout(layout)
+        make(prefix)
 
 
 if __name__ == "__main__":
