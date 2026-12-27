@@ -20,9 +20,13 @@ from PIL import ImageFont
 NAME = "Kai Kim"
 ABOUT = "Hi, I'm Kai. I make software and study CS @ Queen's. I'm based in Toronto."
 
-# The phone picture is narrow enough that GitHub doesn't have to shrink it. On phones the words Cap hits
+# GitHub stretches the picture to fill the README, so each one is about as wide as the space it goes in.
+# That keeps the text its normal size. The README is 846 wide on a computer, and the README picks which
+# picture to use. The phone picture is narrow enough that GitHub doesn't have to shrink it. On phones the words Cap hits
 # are on the second line, so they knock the word above into the line Ringo stands on.
 LAYOUTS = {
+    "wide-": {"size": (846, 156), "lines": [ABOUT], "line_y": [100], "ground": 150,
+              "coin": "software", "fan": "Toronto.", "nap": 350, "catch": "@"},
     "": {"size": (560, 156), "lines": [ABOUT], "line_y": [100], "ground": 150,
          "coin": "software", "fan": "Toronto.", "nap": 350, "catch": "@"},
     "phone-": {"size": (300, 174), "lines": ["Hi, I'm Kai. I make software and study", "CS @ Queen's. I'm based in Toronto."],
@@ -116,6 +120,12 @@ def ease(t):
 
 def mix(a, b, t):
     return a + (b - a) * t
+
+
+def pace(distance, speed, step, seconds):
+    """Speeds up a long walk so it doesn't take more than this many seconds. Gives back (speed, step)."""
+    hurry = max(1, distance / speed / seconds)
+    return speed * hurry, step * math.sqrt(hurry)
 
 
 # ---- a stick figure ----------------------------------------------------------------------------
@@ -389,7 +399,7 @@ def tell():
     bunny.bound(W + 20, 32, 9, 8)                   # run, Cap is coming!
 
     fan = Actor(W + 22, RULE_Y, -1)
-    fan.go(FAN_X, 36, 7, 0.05, 2.5)
+    fan.go(FAN_X, *pace(fan.x - FAN_X, 36, 7, 5.5), 0.05, 2.5)      # has to be there for the coin
     for i, (x, hip, feet, lean, _, spin, facing) in enumerate(fan.poses):
         fan.poses[i] = (x, hip, feet, lean, waving(i), spin, facing)
     while fan.now <= at["hit"]:
@@ -410,11 +420,12 @@ def tell():
     at["sad"] = fan.now
     fan.curl_up(3.2)
     fan.rest(0.4, lean=0.4, arms=DROOP)
-    fan.go(W + 22, 34, 6, 0.4, 1.5)                 # goes home
+    fan.go(W + 22, *pace(W + 22 - fan.x, 34, 6, 6.5), 0.4, 1.5)     # goes home
 
     word, word_x, width, _ = CATCH
     angler = Actor(W + 16, RULE_Y, -1, delay=fan.now / FPS)
-    angler.skip(word_x + 14 + width / 2, 75, 19, ROD)
+    seat = word_x + 14 + width / 2
+    angler.skip(seat, *pace(angler.x - seat, 75, 19, 4.5), ROD)
 
     def fish(seconds, arm=1.4, lean=0.0):           # sit on the line, legs dangling
         for i in range(round(seconds * FPS)):
@@ -492,7 +503,7 @@ def tell():
 
     fish((at["back"] + 12 - angler.now) / FPS)
     angler.rest(0.3, arms=ROD)
-    angler.skip(W + 24, 75, 19, ROD)
+    angler.skip(W + 24, *pace(W + 24 - angler.x, 75, 19, 4.5), ROD)
 
     n = max(ringo.now, angler.now, thief.now) + 15
     ringo.stand(n)
